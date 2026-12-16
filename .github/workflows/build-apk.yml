@@ -1,8 +1,9 @@
 
-name: Build AMIN CALENDAR APK
+name: AMIN CALENDAR - ARM64 Debug APK
 
 on:
   workflow_dispatch:
+
   push:
     paths:
       - '*.zip'
@@ -11,69 +12,141 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: amin-calendar-debug-build
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: Build ARM64 Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      # دریافت مخزن گیت‌هاب
-      - name: Checkout repository
+      # 1. Checkout source repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # پیدا کردن و استخراج فایل ZIP پروژه
-      - name: Find and extract project ZIP
+      # 2. Find and extract Flutter project
+      - name: Extract AMIN CALENDAR Source
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname 'AMIN_CALENDAR_source*.zip' | head -n 1)
+          mapfile -t ZIP_FILES < <(
+            find . -maxdepth 1 -type f \
+            -iname 'AMIN_CALENDAR_source*.zip'
+          )
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "Project ZIP file not found!"
+          if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
+            echo "ERROR: Exactly one source ZIP is required."
             exit 1
           fi
 
           mkdir -p extracted
-          unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_DIR=$(find extracted -name pubspec.yaml -printf '%h\n' | head -n 1)
+          unzip -tq "${ZIP_FILES[0]}"
+          unzip -q "${ZIP_FILES[0]}" -d extracted
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "pubspec.yaml not found!"
+          mapfile -t PROJECTS < <(
+            find extracted -name pubspec.yaml \
+            -not -path '*/.dart_tool/*' \
+            -exec sh -c '
+              for f do
+                d="${f%/pubspec.yaml}"
+                if [ -f "$d/lib/main.dart" ] &&
+                   { [ -f "$d/android/app/build.gradle" ] ||
+                     [ -f "$d/android/app/build.gradle.kts" ]; }; then
+                  printf "%s\n" "$d"
+                fi
+              done
+            ' sh {} +
+          )
+
+          if [ "${#PROJECTS[@]}" -ne 1 ]; then
+            echo "ERROR: Expected exactly one Flutter Android application."
             exit 1
           fi
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "PROJECT_DIR=${PROJECTS[0]}" >> "$GITHUB_ENV"
 
-      # تنظیم Java 17 برای جلوگیری از خطای Gradle
-      - name: Set up Java
+          echo "Flutter project found: ${PROJECTS[0]}"
+
+      # 3. Install Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # نصب Flutter
-      - name: Set up Flutter
+      # 4. Install Flutter SDK
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.35.7'
           channel: stable
           cache: true
 
-      # نصب وابستگی‌های پروژه
-      - name: Install dependencies
+      # 5. Verify environment
+      - name: Check Flutter Environment
+        run: |
+          flutter --version
+          java -version
+
+      # 6. Install dependencies
+      - name: Install Flutter Dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
-      # ساخت نسخه نهایی APK
-      - name: Build release APK
+      # 7. Static code analysis
+      - name: Flutter Analyze
         working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter build apk --release --android-skip-build-dependency-validation
+        run: flutter analyze
 
-      # ذخیره و آماده‌سازی فایل APK برای دانلود
-      - name: Upload APK
+      # 8. Run tests if available
+      - name: Run Flutter Tests
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          if [ -d test ] && \
+             find test -name '*_test.dart' \
+             -print -quit | grep -q .; then
+            flutter test
+          else
+            echo "No test files found. Skipping tests."
+          fi
+
+      # 9. Build ARM64 Debug APK
+      - name: Build ARM64 Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          flutter build apk \
+            --debug \
+            --target-platform android-arm64
+
+      # 10. Verify APK
+      - name: Verify APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          APK="build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: ARM64 APK not found!"
+            find build/app/outputs -type f
+            exit 1
+          fi
+
+          echo "APK successfully generated."
+          ls -lh "$APK"
+
+          sha256sum "$APK"
+
+      # 11. Upload APK
+      - name: Upload AMIN CALENDAR APK
         uses: actions/upload-artifact@v4
         with:
-          name: AMIN-CALENDAR-APK
-          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          name: AMIN-CALENDAR-ARM64-DEBUG
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
