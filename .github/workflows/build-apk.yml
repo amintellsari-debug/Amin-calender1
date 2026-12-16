@@ -67,7 +67,7 @@ jobs:
       # ساخت نسخه نهایی APK
       - name: Build release APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter build apk --release
+        run: flutter build apk --release --android-skip-build-dependency-validation
 
       # ذخیره و آماده‌سازی فایل APK برای دانلود
       - name: Upload APK
